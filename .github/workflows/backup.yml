@@ -1,0 +1,85 @@
+name: Encrypted offsite backups
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Fixed backup operation
+        required: true
+        type: choice
+        default: check
+        options: [check, backup, retention-preview]
+permissions:
+  contents: read
+concurrency:
+  group: encrypted-offsite-writer
+  cancel-in-progress: false
+jobs:
+  production:
+    if: github.repository == '3tarSeed/ec-backup-runner' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    environment: offsite-backups
+    timeout-minutes: 20
+    env:
+      EC_SOURCE_REF: ${{ vars.EC_SOURCE_REF }}
+      EC_BACKUP_ARMED: ${{ vars.EC_BACKUP_ARMED }}
+      EC_SOURCE_DSN: ${{ secrets.EC_BACKUP_SOURCE_DSN }}
+      EC_AGE_RECIPIENT: ${{ secrets.EC_BACKUP_AGE_RECIPIENT }}
+      EC_DRIVE_CONFIG: ${{ secrets.EC_BACKUP_DRIVE_CONFIG }}
+      EC_STORAGE_CONFIG: ${{ secrets.EC_BACKUP_STORAGE_CONFIG }}
+      EC_SCHEMAS: ${{ vars.EC_SCHEMAS }}
+      EC_MEDIA_BUCKETS: ${{ vars.EC_MEDIA_BUCKETS }}
+      EC_DRIVE_ROOT_ID: ${{ vars.EC_DRIVE_ROOT_ID }}
+      EC_RESTORE_PINNED: ${{ vars.EC_RESTORE_PINNED }}
+      EC_OFFSITE_REMOTE: ec-private-drive
+      EC_SOURCE_MEDIA_REMOTE: ec-source-storage
+      BACKUP_ROOT: /tmp/ec-backup-${{ github.run_id }}
+      EC_SCRATCH: /scratch/work
+      EC_PG_CA_FILE: /etc/ssl/certs/ca-certificates.crt
+      RCLONE_CONFIG: /scratch/rclone.conf
+      EC_DB_MAX_AGE_HOURS: '30'
+      EC_MEDIA_MAX_AGE_HOURS: '30'
+      BACKUP_OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate arming and prepare private scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$EC_SOURCE_REF" && test "$EC_BACKUP_ARMED" = "$EC_SOURCE_REF"
+          for name in EC_SOURCE_DSN EC_AGE_RECIPIENT EC_DRIVE_CONFIG EC_STORAGE_CONFIG EC_SCHEMAS EC_MEDIA_BUCKETS EC_DRIVE_ROOT_ID EC_RESTORE_PINNED; do
+            test -n "${!name}" || { echo 'Required private configuration is missing'; exit 1; }
+          done
+          mkdir -m 700 "$BACKUP_ROOT"
+          mkdir -m 700 "$BACKUP_ROOT/work"
+          printf '%s\n%s\n' "$EC_DRIVE_CONFIG" "$EC_STORAGE_CONFIG" > "$BACKUP_ROOT/rclone.conf"
+      - name: Build pinned runtime
+        run: docker build --tag ec-backup-production .
+      - name: Execute fixed operation and verify encrypted snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" --volume "$BACKUP_ROOT:/scratch" \
+            --env EC_SOURCE_REF --env EC_BACKUP_ARMED --env EC_SOURCE_DSN --env EC_AGE_RECIPIENT \
+            --env EC_SCHEMAS --env EC_MEDIA_BUCKETS --env EC_DRIVE_ROOT_ID --env EC_RESTORE_PINNED \
+            --env EC_OFFSITE_REMOTE --env EC_SOURCE_MEDIA_REMOTE --env EC_SCRATCH --env EC_PG_CA_FILE \
+            --env RCLONE_CONFIG --env EC_DB_MAX_AGE_HOURS --env EC_MEDIA_MAX_AGE_HOURS --env BACKUP_OPERATION \
+            ec-backup-production bash -euo pipefail -c '
+              case "$BACKUP_OPERATION" in
+                backup) python3 backup.py preflight; python3 backup.py backup-db; python3 backup.py backup-media ;;
+                check|retention-preview) ;;
+                *) echo "Unsupported operation"; exit 1 ;;
+              esac
+              python3 backup.py check
+              python3 retention.py
+            '
+      - name: Redacted outcome
+        if: always()
+        env:
+          OUTCOME: ${{ job.status }}
+        run: printf 'Encrypted backup operation result: %s\n' "$OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove private scratch
+        if: always()
+        run: rm -rf -- "$BACKUP_ROOT"
