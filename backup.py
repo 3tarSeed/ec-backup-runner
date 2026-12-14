@@ -369,9 +369,9 @@ def restore_media(run, scratch):
                 and not any(char in mime for char in "\0\r\n"), "Invalid media checksum or metadata")
         if not local():
             require(SUPABASE_OBJECT_KEY.fullmatch(object_key),
-                    f"Supabase recovery does not accept object key {bucket}/{object_key!r}")
+                    "Unsupported recovery object key")
             require(target_limit is None or records[key][0] <= target_limit,
-                    f"Object exceeds the configured recovery limit: {bucket}/{object_key!r}")
+                    "Object exceeds configured recovery limit")
         expected[key] = mime
     require(set(records) == set(expected), "Media manifest is incomplete")
     for bucket in names:
