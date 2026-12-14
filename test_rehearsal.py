@@ -32,9 +32,7 @@ class SyntheticRestoreTests(unittest.TestCase):
                 key.chmod(0o600)
                 recipient = backup.command(["age-keygen", "-y", str(key)]).decode().strip()
                 config = root / "rclone.conf"
-                config.write_text("[synthetic]
-type = local
-")
+                config.write_text("[synthetic]\ntype = local\n")
                 config.chmod(0o600)
                 dirs = {name: root / name for name in ("source", "offsite", "recovery", "scratch")}
                 for path in dirs.values(): path.mkdir(mode=0o700)
