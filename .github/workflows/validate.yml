@@ -22,4 +22,4 @@ jobs:
         run: docker build --tag ec-backup-validation .
       - name: Syntax and synthetic safety regressions
         run: |
-          docker run --rm --user postgres ec-backup-validation bash -c "python3 -m compileall -q /opt/ec-backup && python3 -m unittest discover -s /opt/ec-backup -p 'test_*.py' -v"
+          docker run --rm --user postgres --env PYTHONPYCACHEPREFIX=/tmp/pycache ec-backup-validation bash -c "python3 -m compileall -q /opt/ec-backup && python3 -m unittest discover -s /opt/ec-backup -p 'test_*.py' -v"
