@@ -1,0 +1,72 @@
+name: Approved isolated restore
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Fixed one-time recovery operation
+        type: choice
+        default: check
+        options: [check, restore]
+permissions:
+  contents: read
+concurrency:
+  group: approved-isolated-restore
+  cancel-in-progress: false
+jobs:
+  recovery:
+    if: github.repository == '3tarSeed/ec-backup-runner' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    environment: isolated-restore
+    timeout-minutes: 30
+    env:
+      EC_RESTORE_CONFIG: ${{ secrets.EC_RESTORE_CONFIG }}
+      EC_RECOVERY_DSN: ${{ secrets.EC_RECOVERY_DSN }}
+      EC_RECOVERY_STORAGE_CONFIG: ${{ secrets.EC_RECOVERY_STORAGE_CONFIG }}
+      EC_RECOVERY_IDENTITY: ${{ secrets.EC_RECOVERY_IDENTITY }}
+      EC_DRIVE_CONFIG: ${{ secrets.EC_DRIVE_CONFIG }}
+      RESTORE_ROOT: /tmp/ec-restore-${{ github.run_id }}
+      EC_OFFSITE_REMOTE: ec-private-drive
+      EC_RECOVERY_MEDIA_REMOTE: ec-recovery-storage
+      EC_RECOVERY_MEDIA_MAX_BYTES: '50000000'
+      EC_SCRATCH: /scratch/work
+      EC_PG_CA_FILE: /etc/ssl/certs/ca-certificates.crt
+      EC_AGE_IDENTITY_FILE: /scratch/identity.txt
+      RCLONE_CONFIG: /scratch/rclone.conf
+      OPERATION: ${{ inputs.operation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build pinned reviewed runtime
+        run: docker build --tag ec-isolated-restore .
+      - name: Prepare temporary private scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in EC_RESTORE_CONFIG EC_RECOVERY_DSN EC_RECOVERY_STORAGE_CONFIG EC_RECOVERY_IDENTITY EC_DRIVE_CONFIG; do
+            test -n "${!name}" || { echo 'Temporary recovery access is absent'; exit 1; }
+          done
+          mkdir -m 700 "$RESTORE_ROOT"
+          mkdir -m 700 "$RESTORE_ROOT/work"
+          printf '%s\n%s\n' "$EC_DRIVE_CONFIG" "$EC_RECOVERY_STORAGE_CONFIG" > "$RESTORE_ROOT/rclone.conf"
+          printf '%s\n' "$EC_RECOVERY_IDENTITY" > "$RESTORE_ROOT/identity.txt"
+      - name: Verify or restore only the approved isolated fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in check|restore) ;; *) exit 1 ;; esac
+          docker run --rm --user "$(id -u):$(id -g)" --volume "$RESTORE_ROOT:/scratch" \
+            --env EC_RESTORE_CONFIG --env EC_RECOVERY_DSN --env EC_OFFSITE_REMOTE \
+            --env EC_RECOVERY_MEDIA_REMOTE --env EC_RECOVERY_MEDIA_MAX_BYTES \
+            --env EC_SCRATCH --env EC_PG_CA_FILE --env EC_AGE_IDENTITY_FILE --env RCLONE_CONFIG \
+            ec-isolated-restore python3 restore_once.py "$OPERATION"
+      - name: Remove decrypted data and credentials
+        if: always()
+        run: rm -rf -- "$RESTORE_ROOT"
+      - name: Redacted outcome
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          printf 'Isolated recovery result: %s\n' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
