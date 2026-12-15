@@ -45,6 +45,8 @@ class RestorePreflightTests(unittest.TestCase):
     def test_toc_count_excludes_table_data_and_other_schemas(self):
         toc='1; 0 0 TABLE example_app t owner'+chr(10)+'2; 0 0 TABLE DATA example_app t owner'+chr(10)+'3; 0 0 TABLE another_app t owner'
         self.assertEqual(restore_once.toc_count(toc,'TABLE','example_app'),1)
+        toc += chr(10)+'4; 0 0 VIEW example_app report owner'
+        self.assertEqual(restore_once.toc_count(toc,'TABLE','example_app')+restore_once.toc_count(toc,'VIEW','example_app'),2)
     def validate(self, payload=b'data', key='sample.txt', checksum=None, mime='text/plain', duplicate=False):
         import io, tarfile, tempfile, hashlib
         from pathlib import Path
