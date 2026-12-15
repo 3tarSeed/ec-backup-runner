@@ -93,7 +93,7 @@ def validate_media_archive(path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=['check','restore'])
+    parser.add_argument('operation', choices=['check','restore','verify'])
     args = parser.parse_args()
     c = configure()
     target = backup.recovery()  # TLS, distinct project and private marker.
@@ -119,25 +119,37 @@ def main():
         expected_data = canonical_data(backup.command(['pg_restore','--data-only','--no-owner','--file=-',str(dump)]))
         toc = backup.command(['pg_restore','--list',str(dump)]).decode()
         expected_tables = toc_count(toc,'TABLE',schema)
+        expected_views = toc_count(toc,'VIEW',schema)
         backup.require(expected_tables > 0 and expected_data[2] > 0, 'Database archive has no application data')
         print('PASS both approved archives downloaded, integrity checked and decrypted')
-        # Recheck immediately before replacing only the owner-approved fixture.
-        backup.require(target_state(target,schema) == before, 'Target drifted before replacement')
-        for bucket in backup.buckets():
-            backup.require(backup.inventory(backup.join(media,bucket)) == inventory[bucket], 'Media drifted before replacement')
-        for bucket, files in inventory.items():
-            for key in files:
-                backup.command(['rclone','deletefile','--retries','1',backup.join(media,bucket+'/'+key)])
-            backup.require(not backup.inventory(backup.join(media,bucket)), 'Approved media cleanup incomplete')
-        backup.sql(target, 'DROP SCHEMA "'+schema+'" CASCADE')
-        restored = base/'restored'; restored.mkdir()
-        backup.restore_database(c['database_run'], restored)
+        if args.operation == 'restore':
+            # Recheck immediately before replacing only the owner-approved fixture.
+            backup.require(target_state(target,schema) == before, 'Target drifted before replacement')
+            for bucket in backup.buckets():
+                backup.require(backup.inventory(backup.join(media,bucket)) == inventory[bucket], 'Media drifted before replacement')
+            for bucket, files in inventory.items():
+                for key in files:
+                    backup.command(['rclone','deletefile','--retries','1',backup.join(media,bucket+'/'+key)])
+                backup.require(not backup.inventory(backup.join(media,bucket)), 'Approved media cleanup incomplete')
+            backup.sql(target, 'DROP SCHEMA "'+schema+'" CASCADE')
+            restored = base/'restored'; restored.mkdir()
+            backup.restore_database(c['database_run'], restored)
         actual_data = canonical_data(backup.command(['pg_dump','--data-only','--no-owner','--schema='+schema], env=backup.pg_config(backup.setting('EC_RECOVERY_DSN'),backup.project(True),True)))
         backup.require(actual_data == expected_data, 'Restored database data or sequence positions differ')
-        restored_media = base/'restored-media'; restored_media.mkdir()
-        backup.restore_media(c['media_run'], restored_media)
+        if args.operation == 'restore':
+            restored_media = base/'restored-media'; restored_media.mkdir()
+            backup.restore_media(c['media_run'], restored_media)
+        else:
+            expected_objects = {(x['bucket'],x['key']):x for x in manifest['objects']}
+            actual_objects = {(b,k):v for b,items in inventory.items() for k,v in items.items()}
+            backup.require(set(actual_objects) == set(expected_objects), 'Recovery object list differs from archive')
+            for location, item in expected_objects.items():
+                path = base/'verify-object'
+                backup.fetch(backup.join(media,location[0]+'/'+location[1]),path)
+                backup.require(path.stat().st_size == item['size'] and backup.sha(path) == item['sha256'], 'Recovery media bytes differ from archive')
+                path.unlink()
         after = target_state(target,schema)
-        backup.require(after['tables'] == expected_tables and after['objects'] == len(manifest['objects']) and after['private_buckets'] == 5, 'Restored counts or bucket privacy differ')
+        backup.require(after['tables'] == expected_tables + expected_views and after['objects'] == len(manifest['objects']) and after['private_buckets'] == 5, 'Restored counts or bucket privacy differ')
         metadata_rows = json.loads(backup.sql(target,"SELECT coalesce(json_agg(json_build_object('bucket',bucket_id,'key',name,'mime',metadata->>'mimetype')),'[]'::json) FROM storage.objects WHERE bucket_id IN (" + ','.join("'"+b+"'" for b in backup.buckets()) + ")"))
         actual_mime = {(x['bucket'],x['key']):x['mime'] for x in metadata_rows}
         expected_mime = {(x['bucket'],x['key']):x.get('mime') or 'application/octet-stream' for x in manifest['objects']}
@@ -149,8 +161,8 @@ def main():
             backup.require(stats[name] == expected, 'Restored schema security or routine counts differ from archive')
         print('PASS database COPY rows and sequence positions match the decrypted archive')
         print('PASS all media bytes, hashes, MIME metadata and private buckets match')
-        print('Restored database statistics: '+json.dumps(stats,sort_keys=True))
-        print('Restored objects: '+str(after['objects']))
+        print('Verified database statistics: '+json.dumps(stats,sort_keys=True))
+        print('Verified objects: '+str(after['objects']))
 
 if __name__ == '__main__':
     try: main()
