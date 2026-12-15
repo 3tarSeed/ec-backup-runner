@@ -6,7 +6,7 @@ on:
         description: Fixed one-time recovery operation
         type: choice
         default: check
-        options: [check, restore]
+        options: [check, restore, verify]
 permissions:
   contents: read
 concurrency:
@@ -55,12 +55,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$OPERATION" in check|restore) ;; *) exit 1 ;; esac
+          case "$OPERATION" in check|restore|verify) ;; *) exit 1 ;; esac
           docker run --rm --user "$(id -u):$(id -g)" --volume "$RESTORE_ROOT:/scratch" \
             --env EC_RESTORE_CONFIG --env EC_RECOVERY_DSN --env EC_OFFSITE_REMOTE \
             --env EC_RECOVERY_MEDIA_REMOTE --env EC_RECOVERY_MEDIA_MAX_BYTES \
             --env EC_SCRATCH --env EC_PG_CA_FILE --env EC_AGE_IDENTITY_FILE --env RCLONE_CONFIG \
-            ec-isolated-restore python3 restore_once.py "$OPERATION"
+            ec-isolated-restore python3 -u restore_once.py "$OPERATION"
       - name: Remove decrypted data and credentials
         if: always()
         run: rm -rf -- "$RESTORE_ROOT"
