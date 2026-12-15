@@ -1,1 +1,25 @@
-
+name: Backup runner validation
+on:
+  push:
+    branches: [main, ops/approved-isolated-restore]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: backup-runner-validation
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build pinned runtime
+        run: docker build --tag ec-backup-validation .
+      - name: Syntax and synthetic safety regressions
+        run: |
+          docker run --rm --user postgres ec-backup-validation bash -c "python3 -m compileall -q /opt/ec-backup && python3 -m unittest discover -s /opt/ec-backup -p 'test_*.py' -v"
