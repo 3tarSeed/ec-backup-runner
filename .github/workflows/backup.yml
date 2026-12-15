@@ -1,5 +1,7 @@
 name: Encrypted offsite backups
 on:
+  schedule:
+    - cron: '37 5 * * *'
   workflow_dispatch:
     inputs:
       operation:
@@ -15,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   production:
-    if: github.repository == '3tarSeed/ec-backup-runner' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.repository == '3tarSeed/ec-backup-runner' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-24.04
     environment: offsite-backups
     timeout-minutes: 20
@@ -38,7 +40,8 @@ jobs:
       RCLONE_CONFIG: /scratch/rclone.conf
       EC_DB_MAX_AGE_HOURS: '30'
       EC_MEDIA_MAX_AGE_HOURS: '30'
-      BACKUP_OPERATION: ${{ inputs.operation }}
+      EC_BACKUP_RETENTION_ARMED: ${{ vars.EC_BACKUP_RETENTION_ARMED }}
+      BACKUP_OPERATION: ${{ inputs.operation || 'backup' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -65,7 +68,7 @@ jobs:
             --env EC_SOURCE_REF --env EC_BACKUP_ARMED --env EC_SOURCE_DSN --env EC_AGE_RECIPIENT \
             --env EC_SCHEMAS --env EC_MEDIA_BUCKETS --env EC_DRIVE_ROOT_ID --env EC_RESTORE_PINNED \
             --env EC_OFFSITE_REMOTE --env EC_SOURCE_MEDIA_REMOTE --env EC_SCRATCH --env EC_PG_CA_FILE \
-            --env RCLONE_CONFIG --env EC_DB_MAX_AGE_HOURS --env EC_MEDIA_MAX_AGE_HOURS --env BACKUP_OPERATION \
+            --env RCLONE_CONFIG --env EC_DB_MAX_AGE_HOURS --env EC_MEDIA_MAX_AGE_HOURS --env BACKUP_OPERATION --env EC_BACKUP_RETENTION_ARMED \
             ec-backup-production bash -euo pipefail -c '
               case "$BACKUP_OPERATION" in
                 backup) python3 backup.py preflight; python3 backup.py backup-db; python3 backup.py backup-media ;;
@@ -74,6 +77,7 @@ jobs:
               esac
               python3 backup.py check
               python3 retention.py
+              if [ "$BACKUP_OPERATION" = backup ] && [ "${EC_BACKUP_RETENTION_ARMED:-}" = keep-30-days-trash-only-v1 ]; then python3 retention.py --apply; fi
             '
       - name: Redacted outcome
         if: always()
