@@ -40,4 +40,35 @@ class RestoreScopeTests(unittest.TestCase):
             with patch.dict(os.environ,{'EC_RESTORE_CONFIG':json.dumps(c)},clear=True):
                 with self.assertRaises(backup.BackupError):restore_once.configure()
 
+
+class RestorePreflightTests(unittest.TestCase):
+    def test_toc_count_excludes_table_data_and_other_schemas(self):
+        toc='1; 0 0 TABLE example_app t owner'+chr(10)+'2; 0 0 TABLE DATA example_app t owner'+chr(10)+'3; 0 0 TABLE another_app t owner'
+        self.assertEqual(restore_once.toc_count(toc,'TABLE','example_app'),1)
+    def validate(self, payload=b'data', key='sample.txt', checksum=None, mime='text/plain', duplicate=False):
+        import io, tarfile, tempfile, hashlib
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'media.tar.gz'
+            item={'bucket':'bucket','key':key,'size':len(payload),'sha256':checksum or hashlib.sha256(payload).hexdigest(),'mime':mime}
+            manifest={'version':1,'buckets':['bucket'],'objects':[item]+([item] if duplicate else [])}
+            with tarfile.open(path,'w:gz') as archive:
+                entry=tarfile.TarInfo('objects/bucket/'+key);entry.size=len(payload)
+                archive.addfile(entry,io.BytesIO(payload))
+                raw=json.dumps(manifest).encode()
+                entry=tarfile.TarInfo('manifest.json');entry.size=len(raw)
+                archive.addfile(entry,io.BytesIO(raw))
+            with patch.dict(os.environ,{'EC_MEDIA_BUCKETS':'bucket','EC_RECOVERY_MEDIA_MAX_BYTES':'8'}):
+                return restore_once.validate_media_archive(path)
+    def test_valid_archive_is_fully_checked(self):
+        self.assertEqual(len(self.validate()['objects']),1)
+    def test_oversized_media_is_rejected_before_cleanup(self):
+        with self.assertRaises(backup.BackupError):self.validate(payload=b'x'*9)
+    def test_corruption_and_duplicate_manifest_items_are_rejected(self):
+        with self.assertRaises(backup.BackupError):self.validate(checksum='0'*64)
+        with self.assertRaises(backup.BackupError):self.validate(duplicate=True)
+    def test_unsupported_keys_and_mime_are_rejected(self):
+        with self.assertRaises(backup.BackupError):self.validate(key='unsupported'+chr(0x1f30d)+'.txt')
+        with self.assertRaises(backup.BackupError):self.validate(mime='text/plain'+chr(10))
+
 if __name__=='__main__':unittest.main()
