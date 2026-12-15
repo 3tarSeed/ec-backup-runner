@@ -59,6 +59,38 @@ def canonical_data(sql):
     return digest.hexdigest(), sum(len(rows) for rows in blocks.values()), len(blocks)
 
 
+
+def toc_count(toc, kind, schema):
+    return len(re.findall(r'^\d+;\s+\d+\s+\d+\s+(?:'+kind+r')\s+'+re.escape(schema)+r'\s+',toc,re.M))
+
+def validate_media_archive(path):
+    records, manifest = {}, None
+    limit = int(backup.setting('EC_RECOVERY_MEDIA_MAX_BYTES'))
+    backup.require(limit > 0, 'Invalid recovery media size limit')
+    with tarfile.open(path,mode='r|gz') as tar:
+        for member in tar:
+            key = backup.safe_key(member.name)
+            backup.require(member.isfile() and manifest is None and key not in records, 'Invalid media archive')
+            with tar.extractfile(member) as data:
+                if key == 'manifest.json':
+                    backup.require(member.size <= 128*1024*1024, 'Media manifest too large')
+                    manifest = json.load(data)
+                else:
+                    backup.require(member.size <= limit, 'Media exceeds isolated recovery size limit')
+                    records[key] = (member.size,backup.digest(data))
+    backup.require(manifest and manifest['version'] == 1 and manifest['buckets'] == backup.buckets(), 'Backup media scope differs')
+    expected = {}
+    for item in manifest['objects']:
+        bucket, key = item['bucket'], backup.safe_key(item['key'])
+        name = 'objects/'+bucket+'/'+key
+        mime = item.get('mime') or 'application/octet-stream'
+        backup.require(bucket in backup.buckets() and backup.SUPABASE_OBJECT_KEY.fullmatch(key), 'Unsupported recovery object scope or key')
+        backup.require(name not in expected and name in records and records[name] == (item['size'],item['sha256']), 'Media checksum or manifest mismatch')
+        backup.require(item['size'] <= limit and not any(c in mime for c in '\0\r\n'), 'Unsupported recovery media metadata')
+        expected[name] = mime
+    backup.require(set(records) == set(expected), 'Media manifest incomplete')
+    return manifest
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('operation', choices=['check','restore'])
@@ -83,14 +115,10 @@ def main():
         db.mkdir(); objects.mkdir()
         dump = backup.load_snapshot('db', c['database_run'], db)
         archive = backup.load_snapshot('media', c['media_run'], objects)
-        with tarfile.open(archive, 'r:gz') as tar:
-            metadata = tar.getmember('manifest.json')
-            backup.require(metadata.isfile() and metadata.size <= 128*1024*1024, 'Invalid media manifest')
-            manifest = json.load(tar.extractfile(metadata))
-        backup.require(manifest['version'] == 1 and manifest['buckets'] == backup.buckets(), 'Backup media scope differs')
+        manifest = validate_media_archive(archive)
         expected_data = canonical_data(backup.command(['pg_restore','--data-only','--no-owner','--file=-',str(dump)]))
         toc = backup.command(['pg_restore','--list',str(dump)]).decode()
-        expected_tables = len(re.findall(r'^\d+;\s+\d+\s+\d+\s+TABLE\s+', toc, re.M))
+        expected_tables = toc_count(toc,'TABLE',schema)
         backup.require(expected_tables > 0 and expected_data[2] > 0, 'Database archive has no application data')
         print('PASS both approved archives downloaded, integrity checked and decrypted')
         # Recheck immediately before replacing only the owner-approved fixture.
@@ -117,7 +145,7 @@ def main():
         stats_query = "SELECT json_build_object('tables',(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='"+schema+"' AND relkind IN ('r','p')),'rls_tables',(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='"+schema+"' AND relkind IN ('r','p') AND relrowsecurity),'policies',(SELECT count(*) FROM pg_policies WHERE schemaname='"+schema+"'),'foreign_keys',(SELECT count(*) FROM pg_constraint k JOIN pg_namespace n ON n.oid=k.connamespace WHERE n.nspname='"+schema+"' AND contype='f'),'functions',(SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='"+schema+"' AND prokind IN ('f','p')))"
         stats = json.loads(backup.sql(target,stats_query))
         for name, kind in [('rls_tables','ROW SECURITY'),('policies','POLICY'),('foreign_keys','FK CONSTRAINT'),('functions','(?:FUNCTION|PROCEDURE)')]:
-            expected = len(re.findall(r'^\d+;\s+\d+\s+\d+\s+'+kind+r'\s+',toc,re.M))
+            expected = toc_count(toc,kind,schema)
             backup.require(stats[name] == expected, 'Restored schema security or routine counts differ from archive')
         print('PASS database COPY rows and sequence positions match the decrypted archive')
         print('PASS all media bytes, hashes, MIME metadata and private buckets match')
