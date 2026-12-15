@@ -1,26 +1,36 @@
 # Encrypted offsite backup runner
 
-This repository contains generic tooling only. Application source, configuration values, credentials, member data, archives and private recovery identities do not belong here.
+This public repository contains generic tooling only. Application source, configuration values, credentials, member data, archives and private recovery identities do not belong here.
 
-## Status
+## Activation status — December 14, 2026
 
-Synthetic safety checks and an encrypted database/media restore rehearsal have passed on a standard public GitHub-hosted runner. This is not evidence of a production backup or production restore. Production is not armed; daily scheduling and automatic retention remain disabled pending credential handover and verified cutover.
+Production backup and an owner-approved isolated restore have been verified. The legacy writer is disabled. The dedicated daily schedule is enabled at **05:37 UTC** (12:37 AM Eastern in December); its first natural scheduled execution remains pending. A manual success must not be described as proof that the scheduler ran.
 
-## Access boundary
+Evidence:
+- [Production database and media backup](https://github.com/3tarSeed/ec-backup-runner/actions/runs/49440007353): encrypted archives read back from Drive and verified before completion markers; freshness passed.
+- [Isolated restore final verification](https://github.com/3tarSeed/ec-backup-runner/actions/runs/49444473590): database rows and sequence positions matched, 145 base tables and 3 views, 134 RLS tables, 69 policies, 150 foreign keys and 124 functions; all 26 media objects matched bytes, hashes and MIME types, with five buckets still private. The preceding replacement run restored the data but failed its final table-count assertion; the linked read-only verification corrected the base-table/view distinction without repeating replacement.
+- The temporary isolated-restore environment and its five secrets were removed after verification. The one-time restore workflow is disabled. The private recovery identity remains in owner custody, outside unattended automation.
 
-The production workflow accepts only fixed manual operations on this exact repository and main branch. Its offsite-backups environment permits main and no tags. Workflow permissions are contents:read; checkout uses an immutable action commit with persisted credentials disabled. Jobs use standard ubuntu-24.04, a pinned official PostgreSQL image, a 20-minute timeout and serialized execution. There is no private-repository checkout, artifact upload, cache, application deployment or Netlify integration.
+This closes the exercised database/media restore scope, not full-service disaster recovery or the wider application release audit.
 
-Four existing environment secrets are approved: EC_BACKUP_SOURCE_DSN (dedicated read-only source login), EC_BACKUP_STORAGE_CONFIG (existing read/list Storage configuration), EC_BACKUP_DRIVE_CONFIG (existing dedicated backup authorization), EC_BACKUP_AGE_RECIPIENT (public encryption recipient only). Never place the private age identity on an unattended runner. The source's private signing key remains in its provider Vault; the runner requests a scoped one-hour Storage session.
+## Permanent access boundary
 
-Private environment variables supply EC_SOURCE_REF, EC_SCHEMAS, EC_MEDIA_BUCKETS, EC_DRIVE_ROOT_ID and EC_RESTORE_PINNED. EC_BACKUP_ARMED must be unset until cutover. The Drive root is a code restriction, not an OAuth security boundary.
+The production workflow accepts fixed manual operations and its daily schedule only on this exact repository and main branch. The offsite-backups environment permits main and no tags. Workflow permissions are contents:read; checkout uses an immutable action commit with persisted credentials disabled. Jobs use standard ubuntu-24.04, a pinned official PostgreSQL image, a 20-minute timeout and serialized execution. There is no private-repository checkout, artifact upload, cache, application deployment or Netlify integration.
 
-## Validation and activation
+Only four existing environment secrets are retained: EC_BACKUP_SOURCE_DSN (dedicated read-only source login), EC_BACKUP_STORAGE_CONFIG (existing read/list Storage configuration), EC_BACKUP_DRIVE_CONFIG (dedicated Drive backup authorization), and EC_BACKUP_AGE_RECIPIENT (public encryption recipient only). Never place the private age identity on an unattended runner. The source's private signing key remains in its provider Vault; the runner requests a scoped one-hour Storage session.
 
-1. Keep credentials out of synthetic validation. The rehearsal creates loopback-only disposable PostgreSQL databases, local media, a temporary encryption identity and local offsite storage. It restores rows, RLS policy and byte-identical media, and rejects corrupted ciphertext.
-2. Populate only the four approved environment secrets from existing owner custody. GitHub saved secrets are write-only and cannot be copied by reading their settings pages. Do not rotate or broaden access merely to migrate them.
-3. Review repository owner/write access, branch controls, workflow source and private runtime scope. Verify manual check, backup, downloaded ciphertext hashes and an owner-controlled isolated restore. Production decryption requires a separately controlled private identity; synthetic success does not close that gate.
-4. Review the exact retention preview. Retention is limited to 30 days, the newest two complete pairs per kind and a verified pinned restore set. All deletion must use recoverable Drive Trash; never empty Trash. The current workflow only previews retention.
-5. Disable the prior writer's production schedule before enabling this runner's daily 05:37 UTC schedule. Repository concurrency groups do not serialize separate repositories. Preserve the prior code for rollback, and do not run both writers.
-6. Update only the workflow reference in the existing private independent freshness monitor after a successful cutover; retain its existing metadata-only/mail/trigger scopes. Observe a natural backup and monitor execution before certifying automation.
+Seven environment variables supply source, schema, bucket, Drive-root and pinned-set configuration plus explicit backup and retention arming. Values remain private. The Drive root is a code restriction, not an OAuth security boundary. GitHub saved secrets are write-only; settings pages cannot recover them.
 
-No payments, refunds, simulation changes, new paid infrastructure or Netlify builds are part of this runner.
+## Retention and monitoring
+
+Retention is armed only after a successful new backup and freshness check. It preserves 30 days, the newest two complete pairs per kind and the pinned restore-tested set. Eligible files move only to recoverable Drive Trash; the runner never empties Trash. Inspect retention-preview before any future policy change. The pre-cutover preview found zero eligible pairs.
+
+The existing independent hourly Apps Script freshness monitor remains metadata-only, with its existing mail and trigger scopes. Its workflow reference now points to this runner. A natural hourly execution already observed the new verified archive pair as healthy. Confirm a natural daily backup and the following monitor execution before certifying end-to-end scheduling.
+
+## Recovery and rollback
+
+Use the owner-controlled recovery documentation and separately held private identity for any future restore. Obtain approval for the exact isolated target and replacement scope before introducing temporary restore access. Verify ciphertext integrity, database data and sequences, RLS/policies/foreign keys/functions, media bytes/MIME and private bucket state. Remove temporary credentials and disable the one-time workflow afterward; never overwrite the source as a test.
+
+The prior writer's code is retained for rollback, but its workflow is disabled. Disable this writer before re-enabling the prior one; repository concurrency does not serialize different repositories. Do not run both writers.
+
+No payments, refunds, simulation changes, paid infrastructure or Netlify builds are part of this runner.
