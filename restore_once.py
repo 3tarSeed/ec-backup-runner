@@ -46,7 +46,7 @@ def canonical_data(sql):
                 blocks[current] = []
             elif line.startswith(b'SELECT pg_catalog.setval('):
                 sequence.append(line)
-        elif line == b'\.':
+        elif line == b'\\.':
             current = None
         else:
             blocks[current].append(line)
@@ -71,6 +71,8 @@ def main():
     media = backup.remote('EC_RECOVERY_MEDIA_REMOTE','s3',backup.project(True))
     inventory = {b:backup.inventory(backup.join(media,b)) for b in backup.buckets()}
     backup.require(sum(len(items) for items in inventory.values()) == c['old_objects'], 'Storage fixture differs from approval')
+    external = backup.sql(target, "SELECT (SELECT count(*) FROM pg_constraint k JOIN pg_class a ON a.oid=k.confrelid JOIN pg_namespace an ON an.oid=a.relnamespace JOIN pg_class b ON b.oid=k.conrelid JOIN pg_namespace bn ON bn.oid=b.relnamespace WHERE k.contype='f' AND an.nspname='"+schema+"' AND bn.nspname <> '"+schema+"') + (SELECT count(*) FROM pg_depend d JOIN pg_rewrite r ON d.classid='pg_rewrite'::regclass AND r.oid=d.objid JOIN pg_class v ON v.oid=r.ev_class JOIN pg_namespace vn ON vn.oid=v.relnamespace JOIN pg_class a ON d.refclassid='pg_class'::regclass AND a.oid=d.refobjid JOIN pg_namespace an ON an.oid=a.relnamespace WHERE an.nspname='"+schema+"' AND vn.nspname <> '"+schema+"')")
+    backup.require(external.strip() == '0', 'Other schemas depend on the recovery fixture; replacement blocked')
     print('PASS isolated TLS, marker, private buckets and exact approved fixture scope')
     if args.operation == 'check': return
     os.umask(0o077)
@@ -112,10 +114,14 @@ def main():
         actual_mime = {(x['bucket'],x['key']):x['mime'] for x in metadata_rows}
         expected_mime = {(x['bucket'],x['key']):x.get('mime') or 'application/octet-stream' for x in manifest['objects']}
         backup.require(actual_mime == expected_mime, 'Restored media MIME metadata differs')
-        stats = backup.sql(target,"SELECT json_build_object('tables',count(*),'rls_tables',count(*) FILTER (WHERE relrowsecurity)) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='"+schema+"' AND relkind IN ('r','p')")
+        stats_query = "SELECT json_build_object('tables',(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='"+schema+"' AND relkind IN ('r','p')),'rls_tables',(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='"+schema+"' AND relkind IN ('r','p') AND relrowsecurity),'policies',(SELECT count(*) FROM pg_policies WHERE schemaname='"+schema+"'),'foreign_keys',(SELECT count(*) FROM pg_constraint k JOIN pg_namespace n ON n.oid=k.connamespace WHERE n.nspname='"+schema+"' AND contype='f'),'functions',(SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='"+schema+"' AND prokind IN ('f','p')))"
+        stats = json.loads(backup.sql(target,stats_query))
+        for name, kind in [('rls_tables','ROW SECURITY'),('policies','POLICY'),('foreign_keys','FK CONSTRAINT'),('functions','(?:FUNCTION|PROCEDURE)')]:
+            expected = len(re.findall(r'^\d+;\s+\d+\s+\d+\s+'+kind+r'\s+',toc,re.M))
+            backup.require(stats[name] == expected, 'Restored schema security or routine counts differ from archive')
         print('PASS database COPY rows and sequence positions match the decrypted archive')
         print('PASS all media bytes, hashes, MIME metadata and private buckets match')
-        print('Restored database statistics: '+stats.strip())
+        print('Restored database statistics: '+json.dumps(stats,sort_keys=True))
         print('Restored objects: '+str(after['objects']))
 
 if __name__ == '__main__':
